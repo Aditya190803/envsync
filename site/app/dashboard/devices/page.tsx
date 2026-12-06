@@ -121,6 +121,8 @@ export default function DevicesPage() {
   }, [ensureVaultKeyAvailable, fetchDevices]);
 
   useEffect(() => {
+    // Start fetching when the authenticated API client changes.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void bootstrap();
   }, [bootstrap]);
 
