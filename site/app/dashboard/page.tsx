@@ -96,6 +96,8 @@ export default function DashboardPage() {
   }, []);
 
   useEffect(() => {
+    // Start fetching when the authenticated API client changes.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void refresh();
   }, [refresh]);
 
