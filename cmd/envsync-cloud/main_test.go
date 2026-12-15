@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -248,5 +249,68 @@ func TestResolveOwnerRejectsOrgAndTeamTogether(t *testing.T) {
 	_, err := s.resolveOwner(p, "org-1", "team-1", http.MethodGet)
 	if err == nil {
 		t.Fatal("expected error for mutually exclusive organization_id and team_id")
+	}
+}
+
+func TestResolveOwnerDoesNotLetAllScopesBypassMembership(t *testing.T) {
+	s := newTestCloudServer()
+	// A signed-in session principal (All scopes) with no membership in the
+	// requested team or organization must be refused.
+	p := &principal{UserID: "user-1", All: true}
+	if _, err := s.resolveOwner(p, "", "team-of-someone-else", http.MethodGet); err == nil {
+		t.Fatal("expected team access to be refused without membership")
+	}
+	if _, err := s.resolveOwner(p, "org-of-someone-else", "", http.MethodPut); err == nil {
+		t.Fatal("expected org access to be refused without membership")
+	}
+	p.Teams = []teamMembership{{TeamID: "team-1", Role: "maintainer"}}
+	if owner, err := s.resolveOwner(p, "", "team-1", http.MethodPut); err != nil || owner != "team:team-1" {
+		t.Fatalf("expected member access, got owner=%q err=%v", owner, err)
+	}
+}
+
+func TestStoreRefusesForeignTeamForNonDevPrincipal(t *testing.T) {
+	s := newTestCloudServer()
+	s.verifier.memoryTokens = map[string]*inMemoryTokenRecord{}
+	issued, err := s.verifier.issueToken(context.Background(), &principal{UserID: "user-1"}, []string{"store:read", "store:write"}, nil)
+	if err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/store?team_id=team-x", nil)
+	req.Header.Set("Authorization", "Bearer "+issued["token"].(string))
+	rec := httptest.NewRecorder()
+	s.handleStore(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCreateTokenCannotEscalateScopes(t *testing.T) {
+	s := newTestCloudServer()
+	s.verifier.memoryTokens = map[string]*inMemoryTokenRecord{}
+	issued, err := s.verifier.issueToken(context.Background(), &principal{UserID: "user-1"}, []string{"tokens:write"}, nil)
+	if err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	tok := issued["token"].(string)
+
+	for _, scopes := range [][]string{{"*"}, {"store:write"}, nil} {
+		raw, _ := json.Marshal(map[string]any{"scopes": scopes})
+		req := httptest.NewRequest(http.MethodPost, "/v1/tokens", bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		s.handleTokens(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("scopes %v: expected 403, got %d body=%s", scopes, rec.Code, rec.Body.String())
+		}
+	}
+
+	raw, _ := json.Marshal(map[string]any{"scopes": []string{"tokens:write"}})
+	req := httptest.NewRequest(http.MethodPost, "/v1/tokens", bytes.NewReader(raw))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	s.handleTokens(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("same-scope token: expected 201, got %d body=%s", rec.Code, rec.Body.String())
 	}
 }
