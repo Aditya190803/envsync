@@ -33,6 +33,8 @@ type server struct {
 	authMode        string
 	authHeader      string
 	authProxySecret string
+	maxBodyBytes    int64
+	trustProxy      bool
 	mu              sync.RWMutex
 	store           map[string]any
 	limiter         *rateLimiter
@@ -89,10 +91,17 @@ func main() {
 	}
 	limiter := newRateLimiter(rps, float64(max(1, burst)))
 
+	authMode, err := authModeFromEnv(os.Getenv("ENVSYNC_SERVER_AUTH_MODE"), os.Getenv("ENVSYNC_SERVER_TOKEN"))
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	s := &server{
 		storePath:       storePath,
 		token:           os.Getenv("ENVSYNC_SERVER_TOKEN"),
-		authMode:        authModeFromEnv(os.Getenv("ENVSYNC_SERVER_AUTH_MODE"), os.Getenv("ENVSYNC_SERVER_TOKEN")),
+		authMode:        authMode,
+		maxBodyBytes:    int64(getenvInt("ENVSYNC_SERVER_MAX_BODY_BYTES", defaultMaxBodyBytes)),
+		trustProxy:      getenvBool("ENVSYNC_SERVER_TRUST_PROXY_HEADERS", true),
 		authHeader:      authHeaderFromEnv(os.Getenv("ENVSYNC_SERVER_AUTH_HEADER")),
 		authProxySecret: strings.TrimSpace(os.Getenv("ENVSYNC_SERVER_AUTH_PROXY_SECRET")),
 		limiter:         limiter,
@@ -118,6 +127,12 @@ func main() {
 		log.Printf("token auth: enabled")
 	}
 	log.Printf("auth mode: %s", s.authMode)
+	if s.authMode == "off" {
+		log.Printf("warning: authentication is OFF; anyone who can reach %s can read and overwrite the store. Set ENVSYNC_SERVER_TOKEN.", addr)
+	}
+	if (s.authMode == "header" || s.authMode == "token_or_header") && s.authProxySecret == "" {
+		log.Printf("warning: header auth without ENVSYNC_SERVER_AUTH_PROXY_SECRET trusts %s from any client that can reach the server directly", s.authHeader)
+	}
 	if s.authMode == "header" || s.authMode == "token_or_header" {
 		log.Printf("auth header: %s", s.authHeader)
 		if s.authProxySecret != "" {
@@ -171,11 +186,12 @@ func (s *server) withMiddleware(next http.Handler) http.Handler {
 		start := time.Now()
 
 		if r.URL.Path == "/v1/store" && s.limiter.enabled() {
-			ip := clientIP(r)
+			ip := clientIP(r, s.trustProxy)
 			if !s.limiter.Allow(ip, time.Now()) {
 				s.metrics.rateLimitedTotal.Add(1)
-				http.Error(rec, "rate limit exceeded", http.StatusTooManyRequests)
+				// Headers must be set before the status line is written.
 				rec.Header().Set("Retry-After", "1")
+				http.Error(rec, "rate limit exceeded", http.StatusTooManyRequests)
 				s.logRequest(r, rec.status, time.Since(start), requestID)
 				s.metrics.recordStatus(rec.status)
 				return
@@ -204,7 +220,7 @@ func (s *server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) logRequest(r *http.Request, status int, dur time.Duration, requestID string) {
-	log.Printf("request_id=%s method=%s path=%s status=%d duration_ms=%d remote=%s", requestID, r.Method, r.URL.Path, status, dur.Milliseconds(), clientIP(r))
+	log.Printf("request_id=%s method=%s path=%s status=%d duration_ms=%d remote=%s", requestID, r.Method, r.URL.Path, status, dur.Milliseconds(), clientIP(r, s.trustProxy))
 }
 
 func (m *serverMetrics) recordStatus(status int) {
@@ -289,11 +305,17 @@ func requestIDFrom(r *http.Request) string {
 	return hex.EncodeToString(b)
 }
 
-func clientIP(r *http.Request) string {
-	if ff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); ff != "" {
-		parts := strings.Split(ff, ",")
-		if len(parts) > 0 {
-			return strings.TrimSpace(parts[0])
+// clientIP returns the address used for rate limiting and logs. When
+// trustProxy is set it uses the right-most X-Forwarded-For entry: that is the
+// one appended by the reverse proxy in front of the server, whereas the
+// left-most entry is whatever the client chose to send.
+func clientIP(r *http.Request, trustProxy bool) string {
+	if trustProxy {
+		if ff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); ff != "" {
+			parts := strings.Split(ff, ",")
+			if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
+				return last
+			}
 		}
 	}
 	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
@@ -301,6 +323,19 @@ func clientIP(r *http.Request) string {
 		return strings.TrimSpace(r.RemoteAddr)
 	}
 	return host
+}
+
+const defaultMaxBodyBytes = 10 << 20
+
+func getenvBool(name string, fallback bool) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "1", "true", "yes", "y", "on":
+		return true
+	case "0", "false", "no", "n", "off":
+		return false
+	default:
+		return fallback
+	}
 }
 
 func getenvInt(name string, fallback int) int {
@@ -329,8 +364,18 @@ func (s *server) handleStore(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(s.store)
 	case http.MethodPut:
+		limit := s.maxBodyBytes
+		if limit <= 0 {
+			limit = defaultMaxBodyBytes
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		var next map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&next); err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+				return
+			}
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
@@ -410,18 +455,23 @@ func (s *server) validHeaderAuth(r *http.Request) bool {
 	return strings.TrimSpace(r.Header.Get(s.authHeader)) != ""
 }
 
-func authModeFromEnv(rawMode, token string) string {
+// authModeFromEnv resolves ENVSYNC_SERVER_AUTH_MODE. An unrecognised value
+// is an error rather than "off": a typo must not silently disable auth.
+func authModeFromEnv(rawMode, token string) (string, error) {
 	mode := strings.TrimSpace(strings.ToLower(rawMode))
 	switch mode {
 	case "", "auto":
 		if strings.TrimSpace(token) != "" {
-			return "token"
+			return "token", nil
 		}
-		return "off"
+		return "off", nil
 	case "off", "token", "header", "token_or_header":
-		return mode
+		if (mode == "token") && strings.TrimSpace(token) == "" {
+			return "", errors.New("ENVSYNC_SERVER_AUTH_MODE=token requires ENVSYNC_SERVER_TOKEN")
+		}
+		return mode, nil
 	default:
-		return "off"
+		return "", fmt.Errorf("invalid ENVSYNC_SERVER_AUTH_MODE %q (want auto, off, token, header or token_or_header)", rawMode)
 	}
 }
 
