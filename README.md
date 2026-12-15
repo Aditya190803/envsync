@@ -429,11 +429,6 @@ Optional bootstrap token:
 
 - `ENVSYNC_CLOUD_DEV_TOKEN` (remove after OIDC is configured)
 
-Operational runbooks:
-
-- Cloud dashboards/alerts: [`docs/cloud-operations.md`](./docs/cloud-operations.md)
-- Backup/restore + credential rotation: [`docs/cloud-backup-restore-runbook.md`](./docs/cloud-backup-restore-runbook.md)
-
 ## Legacy self-host compatibility (advanced)
 
 Self-host HTTP remotes remain supported during migration using:
@@ -478,38 +473,13 @@ Includes:
 - local artifact-based release smoke test (`init`, `push`, `pull`, `restore`)
 - release workflow for signed artifacts and published checksums/signatures
 
-CI-first usage examples: [`docs/ci-noninteractive-examples.md`](./docs/ci-noninteractive-examples.md)
-
-## Security docs
-
-- v1.0 scope freeze: [`docs/v1.0-scope-freeze.md`](./docs/v1.0-scope-freeze.md)
-- Threat model: [`docs/threat-model.md`](./docs/threat-model.md)
-- Security architecture: [`docs/security-architecture.md`](./docs/security-architecture.md)
-- Team vault model: [`docs/team-vault-model.md`](./docs/team-vault-model.md)
-- SSO/auth baseline: [`docs/sso-auth-baseline.md`](./docs/sso-auth-baseline.md)
-- Team/RBAC/SSO guide: [`docs/team-rbac-sso.md`](./docs/team-rbac-sso.md)
-- Retention and backup policy: [`docs/retention-backup-policy.md`](./docs/retention-backup-policy.md)
-- Rotation runbook: [`docs/rotation-runbook.md`](./docs/rotation-runbook.md)
-- Recovery phrase lifecycle policy: [`docs/recovery-phrase-lifecycle-policy.md`](./docs/recovery-phrase-lifecycle-policy.md)
-- Security sign-off: [`docs/security-signoff-v1.0.md`](./docs/security-signoff-v1.0.md)
-- Migration and upgrade guide: [`docs/migration-upgrade.md`](./docs/migration-upgrade.md)
-- Responsible disclosure process: [`SECURITY.md`](./SECURITY.md)
-- GA command reference: [`docs/commands-ga.md`](./docs/commands-ga.md)
-- CLI UX review: [`docs/cli-ux-review.md`](./docs/cli-ux-review.md)
-- Incident and recovery runbook: [`docs/incident-recovery-runbook.md`](./docs/incident-recovery-runbook.md)
-- Versioning policy: [`docs/release-versioning-policy.md`](./docs/release-versioning-policy.md)
-- Release rollback plan: [`docs/release-rollback-plan.md`](./docs/release-rollback-plan.md)
-- Alerting operations: [`docs/alerting-operations.md`](./docs/alerting-operations.md)
-- On-call ownership and escalation: [`docs/on-call-escalation.md`](./docs/on-call-escalation.md)
-- v1.0 release evidence: [`docs/v1.0-release-evidence.md`](./docs/v1.0-release-evidence.md)
-- v1.0 RC user validation: [`docs/v1.0-rc-user-validation.md`](./docs/v1.0-rc-user-validation.md)
 
 ## Security notes
 
 - Secrets are encrypted before writing local/remote stores
-- Recovery phrase is not stored in plaintext
+- envsync does not store the recovery phrase itself. It is only kept where you put it: the optional file offered by `envsync init`, the OS keychain (`envsync phrase save`), or `ENVSYNC_RECOVERY_PHRASE`
 - Losing the recovery phrase means data is unrecoverable
-- Recovery phrase can be loaded from OS keychain with `envsync phrase save`
+- Treat `envsync load` output as secret: it contains decrypted values
 
 ## Current MVP limitations
 

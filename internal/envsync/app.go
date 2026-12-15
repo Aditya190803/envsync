@@ -24,7 +24,7 @@ const (
 	roleMaintainer         = "maintainer"
 	roleWriter             = "writer"
 	roleReader             = "reader"
-	recoveryPhraseFileName = "envsync revocery phrase.txt"
+	recoveryPhraseFileName = "envsync recovery phrase.txt"
 )
 
 type App struct {

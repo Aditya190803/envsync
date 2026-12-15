@@ -4,9 +4,9 @@
 package envsync
 
 import (
-"os"
-"path/filepath"
-"syscall"
+	"os"
+	"path/filepath"
+	"syscall"
 )
 
 func withExclusiveFileLock(lockPath string, fn func() error) error {
