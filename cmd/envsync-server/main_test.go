@@ -177,3 +177,79 @@ func TestStoreLoadConcurrency(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthModeFromEnvFailsClosedOnUnknownMode(t *testing.T) {
+	if _, err := authModeFromEnv("tokne", "secret"); err == nil {
+		t.Fatal("expected an error for an unknown auth mode, not a silent fallback to off")
+	}
+	if _, err := authModeFromEnv("token", ""); err == nil {
+		t.Fatal("expected an error for token mode without a token")
+	}
+	if mode, err := authModeFromEnv("", "secret"); err != nil || mode != "token" {
+		t.Fatalf("auto with token: got %q, %v", mode, err)
+	}
+	if mode, err := authModeFromEnv("HEADER", ""); err != nil || mode != "header" {
+		t.Fatalf("header: got %q, %v", mode, err)
+	}
+}
+
+func TestRateLimitResponseIncludesRetryAfter(t *testing.T) {
+	s, handler := newTestServer(t)
+	s.limiter = newRateLimiter(0.01, 1)
+	for i := 0; i < 2; i++ {
+		r := httptest.NewRequest(http.MethodGet, "/v1/store", nil)
+		r.RemoteAddr = "10.0.0.9:1234"
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if i == 1 {
+			if w.Code != http.StatusTooManyRequests {
+				t.Fatalf("want 429, got %d", w.Code)
+			}
+			if w.Result().Header.Get("Retry-After") == "" {
+				t.Fatal("expected Retry-After header on 429")
+			}
+		}
+	}
+}
+
+func TestSpoofedForwardedForDoesNotBypassRateLimit(t *testing.T) {
+	s, handler := newTestServer(t)
+	s.trustProxy = true
+	s.limiter = newRateLimiter(0.01, 1)
+	for i, spoof := range []string{"1.1.1.1", "2.2.2.2"} {
+		r := httptest.NewRequest(http.MethodGet, "/v1/store", nil)
+		r.RemoteAddr = "10.0.0.2:1234"
+		// The proxy appends the real client address after whatever the client sent.
+		r.Header.Set("X-Forwarded-For", spoof+", 203.0.113.7")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if i == 1 && w.Code != http.StatusTooManyRequests {
+			t.Fatalf("spoofed X-Forwarded-For bypassed the limiter: got %d", w.Code)
+		}
+	}
+}
+
+func TestClientIPIgnoresForwardedForWhenUntrusted(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/v1/store", nil)
+	r.RemoteAddr = "10.0.0.3:1234"
+	r.Header.Set("X-Forwarded-For", "1.2.3.4")
+	if got := clientIP(r, false); got != "10.0.0.3" {
+		t.Fatalf("got %q", got)
+	}
+	if got := clientIP(r, true); got != "1.2.3.4" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestStorePutRejectsOversizedBody(t *testing.T) {
+	s, handler := newTestServer(t)
+	s.maxBodyBytes = 64
+	body := `{"projects":{},"pad":"` + strings.Repeat("x", 200) + `"}`
+	r := httptest.NewRequest(http.MethodPut, "/v1/store", strings.NewReader(body))
+	r.Header.Set("If-Match", "0")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("want 413, got %d", w.Code)
+	}
+}

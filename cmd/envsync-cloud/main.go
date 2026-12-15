@@ -181,7 +181,9 @@ func main() {
 
 	handler := http.Handler(mux)
 	handler = withRequestID(handler)
-	handler = withRateLimit(handler, newRateLimiter(rateLimitRPM, rateLimitBurst))
+	limiter := newRateLimiter(rateLimitRPM, rateLimitBurst)
+	limiter.trustProxy = envBool("ENVSYNC_CLOUD_TRUST_PROXY_HEADERS", true)
+	handler = withRateLimit(handler, limiter)
 	handler = withRequestLog(handler)
 
 	httpSrv := &http.Server{
@@ -1288,10 +1290,12 @@ func isUUID(v string) bool {
 }
 
 type rateLimiter struct {
-	mu      sync.Mutex
-	rpm     int
-	burst   int
-	clients map[string]*rateState
+	mu         sync.Mutex
+	rpm        int
+	burst      int
+	trustProxy bool
+	clients    map[string]*rateState
+	lastPrune  time.Time
 }
 
 type rateState struct {
@@ -1314,6 +1318,15 @@ func (l *rateLimiter) allow(ip string) bool {
 	now := time.Now().UTC()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	// Drop finished windows so the map does not grow with every address seen.
+	if now.Sub(l.lastPrune) >= time.Minute {
+		for k, st := range l.clients {
+			if now.Sub(st.windowStart) >= time.Minute {
+				delete(l.clients, k)
+			}
+		}
+		l.lastPrune = now
+	}
 	state := l.clients[ip]
 	if state == nil {
 		l.clients[ip] = &rateState{windowStart: now, count: 1}
@@ -1341,7 +1354,7 @@ func withRateLimit(next http.Handler, limiter *rateLimiter) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		ip := clientIP(r)
+		ip := clientIP(r, limiter.trustProxy)
 		if !limiter.allow(ip) {
 			writeError(w, r, http.StatusTooManyRequests, "too_many_requests", "rate limit exceeded")
 			return
@@ -1350,11 +1363,16 @@ func withRateLimit(next http.Handler, limiter *rateLimiter) http.Handler {
 	})
 }
 
-func clientIP(r *http.Request) string {
-	if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
-		parts := strings.Split(forwarded, ",")
-		if len(parts) > 0 {
-			return strings.TrimSpace(parts[0])
+// clientIP returns the address used for rate limiting. When trustProxy is set
+// it uses the right-most X-Forwarded-For entry (added by the proxy in front of
+// the server); the left-most entry is chosen by the client and can be spoofed.
+func clientIP(r *http.Request, trustProxy bool) string {
+	if trustProxy {
+		if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
+			parts := strings.Split(forwarded, ",")
+			if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
+				return last
+			}
 		}
 	}
 	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
