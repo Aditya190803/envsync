@@ -11,9 +11,9 @@
   },
   "dependencies": {
     "@stackframe/stack": "^2.8.108",
-    "convex": "^1.51.1",
+    "convex": "^1.51.2",
     "framer-motion": "^12.43.0",
-    "next": "16.5.0",
+    "next": "16.5.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
@@ -21,10 +21,10 @@
     "@tailwindcss/postcss": "^4.3.5",
     "@types/bun": "^1.4.5",
     "@types/node": "^20.19.43",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "eslint": "^9.39.5",
-    "eslint-config-next": "16.5.0",
+    "eslint-config-next": "16.5.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3"
   },
