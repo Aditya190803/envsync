@@ -56,6 +56,8 @@ type App struct {
 	AuditMaxAge     time.Duration
 	FixPermissions  bool
 	phraseCache     string
+
+	warnedInsecureURL bool
 }
 
 type State struct {

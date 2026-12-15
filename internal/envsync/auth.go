@@ -27,6 +27,8 @@ type cloudSession struct {
 	ExpiresAt    string `json:"expires_at,omitempty"`
 	UserID       string `json:"user_id,omitempty"`
 	Email        string `json:"email,omitempty"`
+	// BaseURL is the cloud API the token was issued for.
+	BaseURL string `json:"base_url,omitempty"`
 }
 
 func (a *App) cloudBaseURL() string {
@@ -143,6 +145,7 @@ func (a *App) loginWithToken(token string) error {
 		AccessToken: token,
 		UserID:      getString(me, "id"),
 		Email:       getString(me, "email"),
+		BaseURL:     a.cloudBaseURL(),
 	}
 	if err := a.saveCloudSession(session); err != nil {
 		return err
@@ -297,15 +300,41 @@ func getString(m map[string]any, key string) string {
 	return strings.TrimSpace(s)
 }
 
+// authHeaderToken is the bearer token for the HTTP remote (ENVSYNC_REMOTE_URL).
+// It prefers ENVSYNC_REMOTE_TOKEN. The cloud session token is only used when
+// ENVSYNC_REMOTE_URL points at the same origin the session was created for;
+// otherwise it would be handed to whatever server ENVSYNC_REMOTE_URL names.
 func (a *App) authHeaderToken() string {
 	if tok := strings.TrimSpace(a.RemoteToken); tok != "" {
 		return tok
+	}
+	session, err := a.loadCloudSession()
+	if err != nil {
+		return ""
+	}
+	sessionBase := strings.TrimSpace(session.BaseURL)
+	if sessionBase == "" {
+		// Sessions saved before BaseURL was recorded were created against
+		// the hosted cloud.
+		sessionBase = defaultCloudAPIURL
+	}
+	if !sameOrigin(a.RemoteURL, sessionBase) {
+		return ""
 	}
 	token, err := a.cloudAccessToken()
 	if err != nil {
 		return ""
 	}
 	return token
+}
+
+func sameOrigin(a, b string) bool {
+	ua, errA := url.Parse(strings.TrimSpace(a))
+	ub, errB := url.Parse(strings.TrimSpace(b))
+	if errA != nil || errB != nil || ua.Host == "" {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
 }
 
 func addAuthHeader(req *http.Request, token string) {

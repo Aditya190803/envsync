@@ -39,8 +39,19 @@ func encrypt(key []byte, plaintext string) ([]byte, []byte, string, error) {
 		return nil, nil, "", err
 	}
 	ct := gcm.Seal(nil, nonce, []byte(plaintext), nil)
-	h := sha256.Sum256([]byte(plaintext))
-	return ct, nonce, hex.EncodeToString(h[:]), nil
+	return ct, nonce, plainHash(key, plaintext), nil
+}
+
+// plainHash is the change-detection fingerprint stored next to each
+// ciphertext and synced to the remote. It is keyed with the vault key so
+// the remote cannot confirm guesses of a secret's value (an unkeyed SHA-256
+// of e.g. a short password or "true" is trivially reversible) or see that
+// two keys hold the same value across vaults.
+func plainHash(key []byte, plaintext string) string {
+	h := hmac.New(sha256.New, key)
+	h.Write([]byte("envsync-plain-hash\x00"))
+	h.Write([]byte(plaintext))
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func decrypt(key []byte, v SecretVersion) (string, error) {
