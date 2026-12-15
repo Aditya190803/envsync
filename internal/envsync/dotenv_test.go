@@ -189,3 +189,76 @@ func TestImportAcceptsExportPrefix(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestImportRestoresLegacyKeyNames(t *testing.T) {
+	app, stdout, tmp := newDotenvTestApp(t)
+	// A store made before key names were checked can hold "A-B".
+	if err := app.set("A-B", "legacy", "", true); err != nil {
+		t.Fatalf("seed legacy key: %v", err)
+	}
+	if err := app.Set("AFTER", "later", ""); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	file := filepath.Join(tmp, "legacy.env")
+	if err := app.ExportEnv(file); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	for _, k := range []string{"A-B", "AFTER"} {
+		if err := app.Delete(k); err != nil {
+			t.Fatalf("delete %s: %v", k, err)
+		}
+	}
+	if err := app.ImportEnv(file); err != nil {
+		t.Fatalf("import of a legacy export failed: %v", err)
+	}
+	for k, want := range map[string]string{"A-B": "legacy", "AFTER": "later"} {
+		stdout.Reset()
+		if err := app.Get(k); err != nil {
+			t.Fatalf("get %s: %v", k, err)
+		}
+		if got := strings.TrimSuffix(stdout.String(), "\n"); got != want {
+			t.Fatalf("%s: got %q want %q", k, got, want)
+		}
+	}
+}
+
+func TestLargestValueSurvivesExportImport(t *testing.T) {
+	app, stdout, tmp := newDotenvTestApp(t)
+	// Control bytes are the worst case for strconv.Quote (4 bytes each), and
+	// the apostrophe forces that encoding.
+	v := strings.Repeat("\x01", maxValueBytes-1) + "'"
+	if err := app.Set("BIG", v, ""); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	file := filepath.Join(tmp, "big.env")
+	if err := app.ExportEnv(file); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	if err := app.Delete("BIG"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if err := app.ImportEnv(file); err != nil {
+		t.Fatalf("reimport of the largest value failed: %v", err)
+	}
+	stdout.Reset()
+	if err := app.Get("BIG"); err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got := strings.TrimSuffix(stdout.String(), "\n"); got != v {
+		t.Fatalf("value changed in round trip: got %d bytes, want %d", len(got), len(v))
+	}
+}
+
+func TestValueSizeLimit(t *testing.T) {
+	app, _, tmp := newDotenvTestApp(t)
+	if err := app.Set("TOO_BIG", strings.Repeat("a", maxValueBytes+1), ""); err == nil {
+		t.Fatal("set accepted a value over the limit")
+	}
+	file := filepath.Join(tmp, "too-big.env")
+	if err := os.WriteFile(file, []byte("TOO_BIG="+strings.Repeat("a", maxValueBytes+1)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.ImportEnv(file); err == nil {
+		t.Fatal("import accepted a value over the limit")
+	}
+}

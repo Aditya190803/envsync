@@ -715,6 +715,22 @@ func (a *App) EnvList() error {
 }
 
 func (a *App) Set(keyName, value, expiresAt string) error {
+	return a.set(keyName, value, expiresAt, false)
+}
+
+// set stores a value. allowLegacyKey lets ImportEnv restore keys that were
+// stored before key names were validated (such as "A-B"); `envsync set`
+// itself only accepts valid shell variable names.
+func (a *App) set(keyName, value, expiresAt string, allowLegacyKey bool) error {
+	if keyName == "" {
+		return errors.New("key name is required")
+	}
+	if !allowLegacyKey && !isValidEnvKey(keyName) {
+		return fmt.Errorf("invalid key %q: use letters, digits and underscores, not starting with a digit", keyName)
+	}
+	if len(value) > maxValueBytes {
+		return fmt.Errorf("value for %q is %d bytes; the limit is %d", keyName, len(value), maxValueBytes)
+	}
 	state, err := a.loadState()
 	if err != nil {
 		return err
@@ -733,10 +749,6 @@ func (a *App) Set(keyName, value, expiresAt string) error {
 	if env.Vars == nil {
 		env.Vars = map[string]*SecretRecord{}
 	}
-	if !isValidEnvKey(keyName) {
-		return fmt.Errorf("invalid key %q: use letters, digits and underscores, not starting with a digit", keyName)
-	}
-
 	// Resolve expiresAt — accept RFC3339 or Go duration string.
 	resolvedExpiry := ""
 	if expiresAt != "" {
@@ -1541,7 +1553,7 @@ func (a *App) ImportEnv(file string) error {
 		return err
 	}
 	scanner := bufio.NewScanner(bytes.NewReader(b))
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxImportLineBytes)
 	count := 0
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -1555,7 +1567,10 @@ func (a *App) ImportEnv(file string) error {
 		}
 		k := strings.TrimSpace(parts[0])
 		v := parseDotenvValue(strings.TrimSpace(parts[1]))
-		if err := a.Set(k, v, ""); err != nil {
+		if !isValidEnvKey(k) {
+			fmt.Fprintf(a.Stderr, "warning: %q is not a valid shell variable name; importing it, but `envsync load` will skip it\n", k)
+		}
+		if err := a.set(k, v, "", true); err != nil {
 			return fmt.Errorf("failed to import %s: %w", k, err)
 		}
 		count++

@@ -6,6 +6,15 @@ import (
 	"strings"
 )
 
+// maxValueBytes caps a single stored value. strconv.Quote, the widest
+// encoding dotenvValue uses, writes at most 4 bytes per input byte (\xNN), so
+// maxImportLineBytes leaves room for any stored value's exported line, plus
+// its key, to be read back by ImportEnv.
+const (
+	maxValueBytes      = 4 << 20
+	maxImportLineBytes = 4*maxValueBytes + 1<<20
+)
+
 // envKeyPattern matches names that are valid POSIX shell variable names.
 // Anything else cannot be exported safely and would be interpreted as shell
 // syntax by `eval "$(envsync load)"`.
