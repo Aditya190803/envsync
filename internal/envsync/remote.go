@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -114,7 +115,26 @@ func (a *App) saveRemoteFile(remote *RemoteStore, expectedRevision int) error {
 }
 
 func (a *App) loadRemoteHTTP() (*RemoteStore, error) {
+	a.warnInsecureRemoteURL()
 	return a.loadRemoteHTTPFromURL(a.RemoteURL, a.authHeaderToken())
+}
+
+// warnInsecureRemoteURL warns once when the bearer token would be sent over
+// plain HTTP to a host other than this machine.
+func (a *App) warnInsecureRemoteURL() {
+	if a.warnedInsecureURL || a.Stderr == nil || a.authHeaderToken() == "" {
+		return
+	}
+	u, err := url.Parse(strings.TrimSpace(a.RemoteURL))
+	if err != nil || !strings.EqualFold(u.Scheme, "http") {
+		return
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "localhost", "127.0.0.1", "::1":
+		return
+	}
+	a.warnedInsecureURL = true
+	fmt.Fprintf(a.Stderr, "warning: ENVSYNC_REMOTE_URL uses plain http; the remote token is sent unencrypted to %s\n", u.Host)
 }
 
 func (a *App) loadRemoteCloud() (*RemoteStore, error) {
