@@ -733,6 +733,9 @@ func (a *App) Set(keyName, value, expiresAt string) error {
 	if env.Vars == nil {
 		env.Vars = map[string]*SecretRecord{}
 	}
+	if !isValidEnvKey(keyName) {
+		return fmt.Errorf("invalid key %q: use letters, digits and underscores, not starting with a digit", keyName)
+	}
 
 	// Resolve expiresAt — accept RFC3339 or Go duration string.
 	resolvedExpiry := ""
@@ -985,11 +988,15 @@ func (a *App) Load() error {
 				continue
 			}
 		}
+		if !isValidEnvKey(k) {
+			fmt.Fprintf(a.Stderr, "warning: skipping %q: not a valid shell variable name\n", k)
+			continue
+		}
 		value, err := decrypt(secretKey, v)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(a.Stdout, "export %s=%q\n", k, value)
+		fmt.Fprintf(a.Stdout, "export %s=%s\n", k, shellQuote(value))
 	}
 	return nil
 }
@@ -1534,25 +1541,27 @@ func (a *App) ImportEnv(file string) error {
 		return err
 	}
 	scanner := bufio.NewScanner(bytes.NewReader(b))
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	count := 0
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
+		line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
 		parts := strings.SplitN(line, "=", 2)
 		if len(parts) != 2 {
 			continue
 		}
 		k := strings.TrimSpace(parts[0])
-		v := strings.TrimSpace(parts[1])
-		if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[0] == v[len(v)-1] {
-			v = v[1 : len(v)-1]
-		}
+		v := parseDotenvValue(strings.TrimSpace(parts[1]))
 		if err := a.Set(k, v, ""); err != nil {
 			return fmt.Errorf("failed to import %s: %w", k, err)
 		}
 		count++
+	}
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("read %s: %w", file, err)
 	}
 	fmt.Fprintf(a.Stdout, "%s %d variables from %s\n", cSuccess("imported"), count, cBold(file))
 	return nil
@@ -1598,11 +1607,7 @@ func (a *App) ExportEnv(file string) error {
 		if err != nil {
 			return err
 		}
-		if strings.ContainsAny(value, " \n\r\t\"'") {
-			buf.WriteString(fmt.Sprintf("%s=%q\n", k, value))
-		} else {
-			buf.WriteString(fmt.Sprintf("%s=%s\n", k, value))
-		}
+		buf.WriteString(k + "=" + dotenvValue(value) + "\n")
 		exported++
 	}
 	if err := os.WriteFile(file, buf.Bytes(), 0o600); err != nil {
