@@ -38,8 +38,13 @@ type principal struct {
 	Scopes  map[string]struct{}
 	Orgs    []organizationMembership
 	Teams   []teamMembership
-	All     bool
-	Raw     map[string]any
+	// All grants every token scope. It says nothing about which
+	// organizations or teams the principal may access.
+	All bool
+	// Dev marks the ENVSYNC_CLOUD_DEV_TOKEN principal, which is allowed to
+	// act on any organization or team vault for local development.
+	Dev bool
+	Raw map[string]any
 }
 
 type organizationMembership struct {
@@ -406,6 +411,14 @@ func (s *cloudServer) createToken(w http.ResponseWriter, r *http.Request, p *pri
 		writeError(w, r, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	// A token may only mint tokens with scopes it already holds; otherwise a
+	// narrowly scoped token with tokens:write could issue itself "*".
+	for _, scope := range scopes {
+		if !p.hasScope(strings.TrimSpace(scope)) {
+			writeError(w, r, http.StatusForbidden, "forbidden", fmt.Sprintf("cannot grant scope %q not held by this token", scope))
+			return
+		}
+	}
 
 	var expiresAt *time.Time
 	if strings.TrimSpace(req.ExpiresAt) != "" {
@@ -495,6 +508,9 @@ func newAuthVerifier(db *sql.DB) (*authVerifier, error) {
 	if err != nil {
 		return nil, fmt.Errorf("init oidc provider: %w", err)
 	}
+	if v.audience == "" || v.skipAudCheck {
+		log.Printf("warning: JWT audience check is disabled; any token from %s for any client will be accepted. Set ENVSYNC_CLOUD_JWT_AUDIENCE.", v.issuer)
+	}
 	verifierCfg := &oidc.Config{
 		ClientID:          v.audience,
 		SkipClientIDCheck: v.audience == "" || v.skipAudCheck,
@@ -519,12 +535,13 @@ func (v *authVerifier) authenticate(r *http.Request) (*principal, error) {
 		return nil, err
 	}
 
-	if v.devToken != "" && token == v.devToken {
+	if v.devToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(v.devToken)) == 1 {
 		return &principal{
 			Subject: "dev-user",
 			UserID:  "dev-user",
 			Email:   "dev@example.com",
 			All:     true,
+			Dev:     true,
 			Scopes:  map[string]struct{}{},
 			Raw:     map[string]any{"sub": "dev-user", "email": "dev@example.com"},
 		}, nil
@@ -547,14 +564,30 @@ func (v *authVerifier) authenticate(r *http.Request) (*principal, error) {
 	if sub == "" {
 		return nil, errors.New("token missing sub claim")
 	}
-	return &principal{
+	p := &principal{
 		Subject: sub,
 		UserID:  sub,
 		Email:   stringClaim(claims, "email"),
 		All:     true,
 		Scopes:  map[string]struct{}{},
 		Raw:     claims,
-	}, nil
+	}
+	// Organization and team access is decided by membership rows, keyed by
+	// the internal user id. Load them for session tokens too, so a signed-in
+	// user cannot reach another tenant's vault by passing its id.
+	if v.db != nil && isUUID(sub) {
+		orgs, err := v.loadMemberships(r.Context(), sub)
+		if err != nil {
+			return nil, err
+		}
+		teams, err := v.loadTeamMemberships(r.Context(), sub)
+		if err != nil {
+			return nil, err
+		}
+		p.Orgs = orgs
+		p.Teams = teams
+	}
+	return p, nil
 }
 
 func (v *authVerifier) authenticatePAT(ctx context.Context, rawToken string) (*principal, error) {
@@ -1086,7 +1119,7 @@ func (s *cloudServer) resolveOwner(p *principal, orgIDRaw, teamIDRaw, method str
 	if orgID == "" && teamID == "" {
 		return p.UserID, nil
 	}
-	if p.All {
+	if p.Dev {
 		if teamID != "" {
 			return "team:" + teamID, nil
 		}
