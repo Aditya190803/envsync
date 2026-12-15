@@ -4,8 +4,8 @@
 package envsync
 
 import (
-"os"
-"path/filepath"
+	"os"
+	"path/filepath"
 )
 
 func withExclusiveFileLock(lockPath string, fn func() error) error {
@@ -13,13 +13,13 @@ func withExclusiveFileLock(lockPath string, fn func() error) error {
 		return err
 	}
 	// A simple approach is to use a lock by just creating the file exclusively, or for actual robust locking we'd use windows APIs.
-    // For now, this is a simplified stub.
-lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|os.O_EXCL, 0o600)
-if err != nil {
-return err
-}
-defer lockFile.Close()
-defer os.Remove(lockPath)
+	// For now, this is a simplified stub.
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lockFile.Close()
+	defer os.Remove(lockPath)
 
-return fn()
+	return fn()
 }
